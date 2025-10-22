@@ -3,7 +3,7 @@ import re
 import struct
 from concurrent.futures import Future
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 from requests import Response
@@ -538,7 +538,7 @@ class MuxedHLSStream(MuxedStream["HLSStream"]):
         multivariant: Optional[M3U8] = None,
         force_restart: bool = False,
         ffmpeg_options: Optional[Dict[str, Any]] = None,
-        **kwargs,
+        **args,
     ):
         """
         :param session: Streamlink session instance
@@ -548,7 +548,7 @@ class MuxedHLSStream(MuxedStream["HLSStream"]):
         :param multivariant: The parsed multivariant playlist
         :param force_restart: Start from the beginning after reaching the playlist's end
         :param ffmpeg_options: Additional keyword arguments passed to :class:`ffmpegmux.FFMPEGMuxer`
-        :param kwargs: Additional keyword arguments passed to :class:`HLSStream`
+        :param args: Additional keyword arguments passed to :class:`HLSStream`
         """
 
         tracks = [video]
@@ -559,7 +559,7 @@ class MuxedHLSStream(MuxedStream["HLSStream"]):
             else:
                 tracks.append(audio)
         maps.extend(f"{i}:a" for i in range(1, len(tracks)))
-        substreams = [HLSStream(session, url, force_restart=force_restart, **kwargs) for url in tracks]
+        substreams = [HLSStream(session, url, force_restart=force_restart, **args) for url in tracks]
         ffmpeg_options = ffmpeg_options or {}
 
         super().__init__(session, *substreams, format="mpegts", maps=maps, **ffmpeg_options)
@@ -590,27 +590,28 @@ class HLSStream(HTTPStream):
 
     def __init__(
         self,
-        session: Streamlink,
+        session_,
         url: str,
         url_master: Optional[str] = None,
         multivariant: Optional[M3U8] = None,
         force_restart: bool = False,
         start_offset: float = 0,
         duration: Optional[float] = None,
-        **kwargs,
+        # TODO: turn args into dedicated keyword
+        **args,
     ):
         """
-        :param session: Streamlink session instance
+        :param streamlink.session.Streamlink session_: Streamlink session instance
         :param url: The URL of the HLS playlist
         :param url_master: The URL of the HLS playlist's multivariant playlist (deprecated)
         :param multivariant: The parsed multivariant playlist
         :param force_restart: Start from the beginning after reaching the playlist's end
         :param start_offset: Number of seconds to be skipped from the beginning
         :param duration: Number of seconds until ending the stream
-        :param kwargs: Additional keyword arguments passed to :meth:`requests.Session.request`
+        :param args: Additional keyword arguments passed to :meth:`requests.Session.request`
         """
 
-        super().__init__(session, url, **kwargs)
+        super().__init__(session_, url, **args)
         self._url_master = url_master
         self.multivariant = multivariant if multivariant and multivariant.is_master else None
         self.force_restart = force_restart
@@ -653,8 +654,8 @@ class HLSStream(HTTPStream):
         return reader
 
     @classmethod
-    def _fetch_variant_playlist(cls, session, url: str, **request_args) -> Response:
-        res = session.http.get(url, exception=OSError, **request_args)
+    def _fetch_variant_playlist(cls, session, url: str, **request_params) -> Response:
+        res = session.http.get(url, exception=OSError, **request_params)
         res.encoding = "utf-8"
 
         return res
@@ -667,7 +668,7 @@ class HLSStream(HTTPStream):
     @classmethod
     def parse_variant_playlist(
         cls,
-        session: Streamlink,
+        session_,
         url: str,
         name_key: str = "name",
         name_prefix: str = "",
@@ -676,12 +677,14 @@ class HLSStream(HTTPStream):
         name_fmt: Optional[str] = None,
         start_offset: float = 0,
         duration: Optional[float] = None,
-        **kwargs,
+        keywords: Optional[Mapping] = None,
+        # TODO: turn request_params into a dedicated keyword
+        **request_params,
     ) -> Dict[str, Union["HLSStream", "MuxedHLSStream"]]:
         """
         Parse a variant playlist and return its streams.
 
-        :param session: Streamlink session instance
+        :param streamlink.session.Streamlink session_: Streamlink session instance
         :param url: The URL of the variant playlist
         :param name_key: Prefer to use this key as stream name, valid keys are: name, pixels, bitrate
         :param name_prefix: Add this prefix to the stream names
@@ -690,15 +693,15 @@ class HLSStream(HTTPStream):
         :param name_fmt: A format string for the name, allowed format keys are: name, pixels, bitrate
         :param start_offset: Number of seconds to be skipped from the beginning
         :param duration: Number of second until ending the stream
-        :param kwargs: Additional keyword arguments passed to :class:`HLSStream`, :class:`MuxedHLSStream`,
-                       or :py:meth:`requests.Session.request`
+        :param keywords: Optional keywords to be passed to the :class:`HLSStream` or :class:`MuxedHLSStream`
+        :param request_params: Additional keyword arguments passed to :class:`HLSStream`, :class:`MuxedHLSStream`,
+                               or :py:meth:`requests.Session.request`
         """
 
-        locale = session.localization
-        audio_select = session.options.get("hls-audio-select")
+        locale = session_.localization
+        audio_select = session_.options.get("hls-audio-select")
 
-        request_args = session.http.valid_request_args(**kwargs)
-        res = cls._fetch_variant_playlist(session, url, **request_args)
+        res = cls._fetch_variant_playlist(session_, url, **request_params)
 
         try:
             multivariant = cls._get_variant_playlist(res)
@@ -708,6 +711,7 @@ class HLSStream(HTTPStream):
         stream_name: Optional[str]
         stream: Union["HLSStream", "MuxedHLSStream"]
         streams: Dict[str, Union["HLSStream", "MuxedHLSStream"]] = {}
+        keywords = keywords or {}
 
         for playlist in filter(lambda p: not p.is_iframe, multivariant.playlists):
             names: Dict[str, Optional[str]] = dict(name=None, pixels=None, bitrate=None)
@@ -793,7 +797,7 @@ class HLSStream(HTTPStream):
             if check_streams:
                 # noinspection PyBroadException
                 try:
-                    session.http.get(playlist.uri, **request_args)
+                    session_.http.get(playlist.uri, **request_params)
                 except KeyboardInterrupt:
                     raise
                 except Exception:
@@ -801,7 +805,7 @@ class HLSStream(HTTPStream):
 
             external_audio = preferred_audio or default_audio or fallback_audio
 
-            if external_audio and FFMPEGMuxer.is_usable(session):
+            if external_audio and FFMPEGMuxer.is_usable(session_):
                 external_audio_msg = ", ".join([
                     f"(language={x.language}, name={x.name or 'N/A'})"
                     for x in external_audio
@@ -809,24 +813,26 @@ class HLSStream(HTTPStream):
                 log.debug(f"Using external audio tracks for stream {stream_name} {external_audio_msg}")
 
                 stream = MuxedHLSStream(
-                    session,
+                    session_,
                     video=playlist.uri,
                     audio=[x.uri for x in external_audio if x.uri],
                     multivariant=multivariant,
                     force_restart=force_restart,
                     start_offset=start_offset,
                     duration=duration,
-                    **kwargs,
+                    **keywords,
+                    **request_params,
                 )
             else:
                 stream = cls(
-                    session,
+                    session_,
                     playlist.uri,
                     multivariant=multivariant,
                     force_restart=force_restart,
                     start_offset=start_offset,
                     duration=duration,
-                    **kwargs,
+                    **keywords,
+                    **request_params,
                 )
 
             streams[stream_name] = stream
